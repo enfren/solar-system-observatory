@@ -59,6 +59,7 @@ Single file. Works offline.
 - **Faster/slower base:** change `EARTH_FRAMES` (currently ≈ 145.2)
 - **Animated satellite:** add a dot orbiting the LEO ring at ~92 min/revolution
 - **Color-temperature starfield:** vary star hue by random magnitude
+- **3D upgrade:** port to Three.js for true 3D orbits, camera rotation, and lighting 
 
 ## License
 
