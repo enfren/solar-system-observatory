@@ -3,6 +3,10 @@
 Single-file HTML5 Canvas solar system with true orbital period ratios.
 Open `index.html` in any modern browser. No dependencies, no build step.
 
+## Live Demo
+
+[Open in browser](https://enfren.github.io/solar-system-observatory/) 
+
 ## Features
 
 - 9 planets (including Pluto) at true Kepler period ratios
