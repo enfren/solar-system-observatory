@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+  body { margin:0; background:#000; display:flex; flex-direction:column; justify-content:center; align-items:center; height:100vh; overflow:hidden; }
+  label { color:#aaa; margin-top:4px; font-family:monospace; font-size:13px; }
+  .toggles { display:flex; gap:18px; margin-top:5px; }
+  .toggles label { font-size:12px; white-space:nowrap; }
+  .caption { color:#c8a84b; font-family:monospace; font-size:11px; text-align:center; margin-top:6px; line-height:1.4; padding:0 10px; }
+  .datebar { color:#888; font-family:monospace; font-size:12px; margin-top:4px; display:flex; align-items:center; gap:8px; }
+  .datebar input[type="date"] { font-family:monospace; font-size:12px; color:#ccc; background:#111; border:1px solid #333; border-radius:3px; padding:2px 6px; }
+  #bg { position:fixed; top:0; left:0; width:100vw; height:100vh; z-index:-1; }
+</style>
+</head>
+<body>
+<canvas id="bg"></canvas>
+<canvas id="c"></canvas>
+<label>Speed: <input id="s" type="range" min="0" max="5" step="0.1" value="1"> <span id="v">1.0×</span></label>
+<div class="toggles">
+  <label><input id="leo" type="checkbox"> Satellite orbit ring</label>
+  <label><input id="seasons" type="checkbox"> Season markers</label>
+  <label><input id="names" type="checkbox"> Display planet names</label>
+</div>
+<div class="toggles">
+  <label><input id="pluto" type="checkbox"> Highlight Pluto</label>
+  <label><input id="sunorb" type="checkbox"> Sun orb effect</label>
+  <label><input id="daycount" type="checkbox"> Date readout</label>
+</div>
+<div class="datebar">
+  Date: <input id="date" type="date">
+  <button id="today" style="font-family:monospace;font-size:11px;background:#222;color:#aaa;border:1px solid #444;border-radius:3px;padding:2px 8px;cursor:pointer;">Today</button>
+</div>
+<p class="caption" id="cap">
+  At 1×, Pluto completes one orbit in 10 min. All planets use true period ratios
+  (Mercury 88 d, Earth 365.25 d, Neptune 60,190 d, Pluto 90,560 d).
+  Calendar anchored to viewer's current date. Dotted ring around Earth = low-orbit
+  satellite region (160–2,000 km, ~90 min period), exaggerated.
+  Planet sizes: √(true radius ratio). Slider at 0 pauses.
+  Pick a date to show that day's planetary alignment (auto-pauses, resets to base positions).
+</p>
+<script>
+const canvas = document.getElementById('c');
+const bg = document.getElementById('bg');
+const ctx = canvas.getContext('2d');
+const bgCtx = bg.getContext('2d');
+const slider = document.getElementById('s');
+const label = document.getElementById('v');
+const leoToggle = document.getElementById('leo');
+const seasonsToggle = document.getElementById('seasons');
+const namesToggle = document.getElementById('names');
+const plutoToggle = document.getElementById('pluto');
+const sunToggle = document.getElementById('sunorb');
+const dayToggle = document.getElementById('daycount');
+const dateInput = document.getElementById('date');
+const todayBtn = document.getElementById('today');
+const cap = document.getElementById('cap');
+
+/*
+  ═══════════════════════════════════════════════════════════
+  SOLAR SYSTEM OBSERVATORY — single-file, zero dependencies
+  ═══════════════════════════════════════════════════════════
+  Vanilla HTML5 Canvas + JS. No libraries, no build step.
+  Open the .html file in any modern browser and it runs.
+
+  Designed for: classroom demos, science communication,
+  personal reference, RPG worldbuilding, and anyone curious
+  about "how fast do the planets actually move?"
+
+  Key design decisions:
+    • True orbital period ratios (Kepler's 3rd law preserved)
+    • Compressed planet sizes (√ of true radius ratio)
+    • Circular orbits (true eccentricities noted for extension)
+    • Calendar anchored to viewer's real date, settable via date picker
+    • Pre-rendered starfield (zero per-frame GPU cost)
+    • Realistic colors as seen from space (no atmospheric tint)
+    • Season markers as ring outlines drawn AFTER planets
+    • Date picker auto-pauses + resets angles for reproducible frames
+    • Season marker angles computed from actual calendar day counts
+      (NOT equal 90° steps — month lengths are irregular)
+  ═══════════════════════════════════════════════════════════
+*/
+
+function resize() {
+  bg.width = window.innerWidth;
+  bg.height = window.innerHeight;
+  drawStars();
+
+  const size = Math.min(window.innerWidth - 20, window.innerHeight - 210);
+  canvas.width = size;
+  canvas.height = size;
+  cap.style.maxWidth = (size * 0.9) + 'px';
+}
+window.addEventListener('resize', resize);
+resize();
+
+function drawStars() {
+  const w = bg.width, h = bg.height;
+  bgCtx.fillStyle = '#000';
+  bgCtx.fillRect(0, 0, w, h);
+  for (let i = 0; i < 200; i++) {
+    const x = Math.random() * w;
+    const y = Math.random() * h;
+    const r = Math.random() * 1.2 + 0.3;
+    const a = Math.random() * 0.6 + 0.2;
+    bgCtx.beginPath();
+    bgCtx.arc(x, y, r, 0, Math.PI * 2);
+    bgCtx.fillStyle = `rgba(255,255,255,${a})`;
+    bgCtx.fill();
+  }
+}
+
+/*
+  PLANET DATA: [orbitFrac, periodDays, radiusKm, color, name]
+
+  COLORS: as seen from space (no atmospheric scattering).
+    Sun: white (appears yellow/orange from Earth due to Rayleigh scattering)
+    Mercury: gray-tan (cratered surface, no atmosphere)
+    Venus: pale cream-yellow (thick SO₂ cloud deck)
+    Earth: blue (oceans dominate from orbit)
+    Mars: rusty red-orange (Fe₂O₃ dust)
+    Jupiter: tan-brown (NH₃ cloud bands)
+    Saturn: pale gold-cream (CH₄ haze over H₂/He)
+    Uranus: pale cyan (CH₄ absorbs red, scatters blue-green)
+    Neptune: deep blue (more CH₄, deeper absorption)
+
+  periodDays: sidereal orbital period (NASA/JPL DE440).
+    Mercury 88 | Venus 225 | Earth 365.25 | Mars 687
+    Jupiter 4,333 | Saturn 10,759 | Uranus 30,687 | Neptune 60,190 | Pluto 90,560
+
+  radiusKm: equatorial radius (IAU 2015).
+    Mercury 2440 | Venus 6052 | Earth 6371 | Mars 3390
+    Jupiter 69,911 | Saturn 58,232 | Uranus 25,362 | Neptune 24,622 | Pluto 1,188
+
+  SIZES: displayR = 2 × √(radiusKm / 1188)
+  True Jupiter:Pluto = 59×. √ compresses to 7.7×.
+  Ordering: Jupiter > Saturn > Uranus ≈ Neptune > Earth ≈ Venus > Mars > Mercury > Pluto
+
+  ORBITS: circles. True eccentricities: Mercury 0.206, Jupiter 0.048.
+  Elliptical orbits: r(θ) = a(1−e²) / (1 + e·cos(θ))
+*/
+const planets = [
+  [0.10,  88,     2440,  '#9c8e7e', 'Mercury'],
+  [0.18,  225,    6052,  '#e6c87a', 'Venus'],
+  [0.26,  365.25, 6371,  '#4a8fd4', 'Earth'],
+  [0.34,  687,    3390,  '#c1440e', 'Mars'],
+  [0.46,  4333,   69911, '#c4a882', 'Jupiter'],
+  [0.60,  10759,  58232, '#e8d8a0', 'Saturn'],
+  [0.72,  30687,  25362, '#72b5c4', 'Uranus'],
+  [0.82,  60190,  24622, '#3355aa', 'Neptune'],
+  [0.92,  90560,  1188,  '#9a8abf', 'Pluto'],
+];
+
+const displaySizes = planets.map(p => 2 * Math.sqrt(p[2] / 1188));
+
+/*
+  TIMING: Pluto = 10 min (600 s) at 1× speed.
+  EARTH_FRAMES = 36,000 × (365.25/90,560) ≈ 145.2
+
+  ωᵢ = 2π / (periodᵢ / 365.25 × EARTH_FRAMES)
+  Preserves exact ratio between any two planets (Kepler's 3rd law).
+
+  At 1× (60 fps):
+    Mercury 0.58 s | Earth 2.4 s | Mars 4.5 s
+    Jupiter 29 s | Saturn 71 s | Neptune 6.6 min | Pluto 10 min
+
+  Slider: 0 = pause (for showing a fixed alignment) | 5× = fast-forward
+*/
+const EARTH_FRAMES = 36000 * 365.25 / 90560;
+const speeds = planets.map(p => (2 * Math.PI) / (p[1] / 365.25 * EARTH_FRAMES));
+
+/*
+  CALENDAR ANCHOR:
+  Base date = today (midnight local). Date picker sets absolute target.
+  Offset = (targetDate - today) in days.
+  Each planet shifts by offset / period × 2π radians.
+  Earth period = 365.25 (matches EARTH_START denominator) → exact alignment.
+*/
+const today = new Date();
+today.setHours(0,0,0,0);
+
+dateInput.value = today.toISOString().split('T')[0];
+todayBtn.addEventListener('click', () => {
+  dateInput.value = today.toISOString().split('T')[0];
+  onDateChange();
+});
+
+function getDateOffset() {
+  const target = new Date(dateInput.value + 'T00:00:00');
+  return Math.round((target - today) / 86400000);
+}
+
+const ve = new Date(today.getFullYear(), 2, 20);
+const daysSinceVE = ((today - ve) / 86400000 + 365.25) % 365.25;
+const EARTH_START = (daysSinceVE / 365.25) * 2 * Math.PI;
+
+/*
+  INITIAL ANGLES: stored at load for reproducible resets.
+  When the date picker changes, all angles snap back to these values
+  so the same date always produces the same frame (demo-friendly).
+*/
+const initialAngles = planets.map((p, i) =>
+  i === 2 ? EARTH_START : Math.random() * Math.PI * 2
+);
+const angles = [...initialAngles];
+
+/*
+  DATE CHANGE HANDLER:
+  - Auto-pauses the animation (speed → 0)
+  - Resets all planet angles to their initial values
+  - Forces an immediate redraw so the frozen frame appears instantly
+  This guarantees: pick Mar 20 → Earth sits exactly inside the 0° ring.
+*/
+function onDateChange() {
+  slider.value = 0;
+  label.textContent = '0.0×';
+  angles[2] = EARTH_START;
+  planets.forEach((p, i) => { if (i !== 2) angles[i] = initialAngles[i]; });
+  draw();
+}
+dateInput.addEventListener('change', onDateChange);
+
+/*
+  SEASON MARKERS — WHY THE ANGLES ARE NOT 0°, 90°, 180°, 270°:
+
+  The four seasonal events are defined by Earth's axial tilt (23.4°)
+  relative to its orbital plane. They occur at fixed points in Earth's
+  orbit, but the CALENDAR DATES between them are NOT equally spaced
+  because month lengths are irregular (30, 31, 28/29 days).
+
+  Actual day counts from Mar 20 (using a non-leap year):
+    Mar 20 → Jun 21 = 93 days
+    Jun 21 → Sep 22 = 93 days
+    Sep 22 → Dec 21 = 90 days
+    Dec 21 → Mar 20 = 89 days
+  Total = 365 days ✓
+
+  If we placed markers at equal 90° steps, Earth would land 1–3°
+  off-center when you pick those dates. Instead, we compute each
+  marker's angle from the actual day count:
+
+    angle = (daysSinceMar20 / 365.25) × 2π
+
+  This guarantees that picking "Jun 21" in the date picker puts
+  Earth's dot exactly centered inside the 90°-ish ring.
+
+  NOTE: Actual event dates can shift ±1 day depending on the year
+  and viewer's timezone (tropical year = 365.2422 d vs. calendar year).
+  Labels show typical UTC dates.
+
+  RENDERED AS: ring outlines (stroke, no fill) drawn AFTER planets.
+  Ring radius = 7×sc (larger than Earth dot at ~4.6×sc).
+*/
+const SEASON_DATES = [
+  { month: 2, day: 20, label: '0° Mar 20' },       // Vernal Equinox
+  { month: 5, day: 21, label: '90° Jun 21' },      // Summer Solstice
+  { month: 8, day: 22, label: '180° Sep 22' },     // Autumnal Equinox
+  { month: 11, day: 21, label: '270° Dec 21' },    // Winter Solstice
+];
+
+// Compute each marker's true orbital angle from days since Mar 20
+const seasons = SEASON_DATES.map(s => {
+  const target = new Date(2025, s.month, s.day); // non-leap year reference
+  const base = new Date(2025, 2, 20);
+  const days = (target - base) / 86400000;
+  return { angle: (days / 365.25) * 2 * Math.PI, label: s.label };
+});
+
+/*
+  Resulting angles (for reference):
+    Mar 20:  0 days  → 0.0°
+    Jun 21: 93 days  → 91.4°
+    Sep 22: 186 days → 182.8°
+    Dec 21: 276 days → 272.2°
+*/
+
+const RING_MULT = 2.5;
+let plutoPulse = 0;
+
+/*
+  LIVE DATE READOUT:
+  Formatted once per second (not per frame) to minimize CPU cost.
+  Uses 24-hour time with seconds.
+*/
+let lastSec = -1;
+let cachedTimeStr = '';
+
+function getTimeStr() {
+  const now = new Date();
+  if (now.getSeconds() !== lastSec) {
+    lastSec = now.getSeconds();
+    cachedTimeStr = now.toLocaleDateString('en-US', { year:'numeric', month:'short', day:'numeric' })
+      + ' ' + now.toLocaleTimeString('en-US', { hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false });
+  }
+  return cachedTimeStr;
+}
+
+function draw() {
+  const speed = parseFloat(slider.value);
+  label.textContent = speed.toFixed(1) + '×';
+  const dateOffset = getDateOffset();
+
+  const w = canvas.width, h = canvas.height;
+  const cx = w / 2, cy = h / 2;
+  const maxR = Math.min(w, h) / 2 - 10;
+  const sc = maxR / 300;
+
+  ctx.clearRect(0, 0, w, h);
+
+  // Sun (white in space, with optional warm orb glow)
+  if (sunToggle.checked) {
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, maxR * 0.15);
+    g.addColorStop(0, 'rgba(255,255,255,0.95)');
+    g.addColorStop(0.2, 'rgba(255,248,224,0.6)');
+    g.addColorStop(0.5, 'rgba(255,215,0,0.2)');
+    g.addColorStop(1, 'rgba(255,160,0,0)');
+    ctx.beginPath();
+    ctx.arc(cx, cy, maxR * 0.15, 0, Math.PI * 2);
+    ctx.fillStyle = g;
+    ctx.fill();
+  }
+  ctx.beginPath();
+  ctx.arc(cx, cy, maxR * 0.05, 0, Math.PI * 2);
+  ctx.fillStyle = '#fffbe6';
+  ctx.fill();
+
+  // Advance angles (no-op at speed 0)
+  planets.forEach((p, i) => { angles[i] += speeds[i] * speed; });
+
+  // Draw planets
+  planets.forEach((p, i) => {
+    const offset = (dateOffset / p[1]) * 2 * Math.PI;
+    const angle = angles[i] + offset;
+    const orbitR = p[0] * maxR;
+    const x = cx + orbitR * Math.cos(angle);
+    const y = cy + orbitR * Math.sin(angle);
+    const dotR = displaySizes[i] * sc;
+
+    // Satellite ring around Earth (index 2)
+    if (i === 2 && leoToggle.checked) {
+      ctx.beginPath();
+      ctx.setLineDash([3, 3]);
+      ctx.arc(x, y, dotR * RING_MULT, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(100,200,255,0.6)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Pluto highlight glow (index 8)
+    if (i === 8 && plutoToggle.checked) {
+      plutoPulse += 0.05;
+      const glowR = dotR * (2.5 + Math.sin(plutoPulse) * 1.0);
+      const glowA = 0.4 + Math.sin(plutoPulse) * 0.2;
+      ctx.beginPath();
+      ctx.arc(x, y, glowR, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(200,160,255,${glowA})`;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
+    // Planet dot
+    ctx.beginPath();
+    ctx.arc(x, y, dotR, 0, Math.PI * 2);
+    ctx.fillStyle = p[3];
+    ctx.fill();
+
+    // Planet name label
+    if (namesToggle.checked) {
+      ctx.fillStyle = 'rgba(255,255,255,0.7)';
+      ctx.font = `${Math.max(8, maxR * 0.02)}px monospace`;
+      ctx.fillText(p[4], x + dotR + 3, y + 3);
+    }
+  });
+
+  // Season markers — ring outlines drawn AFTER planets
+  if (seasonsToggle.checked) {
+    const earthOrbitR = planets[2][0] * maxR;
+    ctx.font = `${Math.max(8, maxR * 0.022)}px monospace`;
+    seasons.forEach(s => {
+      const sx = cx + earthOrbitR * Math.cos(s.angle);
+      const sy = cy + earthOrbitR * Math.sin(s.angle);
+      ctx.beginPath();
+      ctx.arc(sx, sy, 7 * sc, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(255,255,100,0.7)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,100,0.6)';
+      ctx.fillText(s.label, sx + 9 * sc, sy - 5 * sc);
+    });
+  }
+
+  // Date readout: live 24h time with seconds (cached, updates 1×/sec)
+  if (dayToggle.checked) {
+    ctx.fillStyle = 'rgba(200,200,200,0.7)';
+    ctx.font = `${Math.max(10, maxR * 0.03)}px monospace`;
+    ctx.fillText(getTimeStr(), 10, 20);
+  }
+
+  requestAnimationFrame(draw);
+}
+draw();
+</script>
+</body>
+</html>   
